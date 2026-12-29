@@ -20,6 +20,14 @@ class APIError(ZTEKidsError):
         return f"API error {self.code}: {self.message}"
 
 
+class TransportError(ZTEKidsError):
+    """Raised when no usable answer came back from the service.
+
+    The message never carries the request URL: some requests have the access
+    token in their query string.
+    """
+
+
 class AuthenticationError(ZTEKidsError):
     """Raised when credentials or token material are invalid."""
 

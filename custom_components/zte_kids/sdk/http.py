@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 import logging
+import re
 from typing import Any
 from urllib.parse import urljoin
 
@@ -15,11 +16,14 @@ from .exceptions import (
     CaptchaAnswerIncorrectError,
     CaptchaRefreshRequiredError,
     SessionExpiredError,
+    TransportError,
     VerificationCodeExpiredError,
 )
 
 LOGGER = logging.getLogger(__name__)
 _REDACTED = "***"
+# some gateway paths carry the openid or the IMEI
+_PATH_IDENTIFIER = re.compile(r"(?<=/)(accounts|devices|single)/([^/]+)")
 _DEFAULT_TIMEOUT = httpx.Timeout(connect=15.0, read=30.0, write=30.0, pool=30.0)
 # Replaced outright: knowing the value serves no debugging purpose and the
 # value is either a secret or personal data about a child.
@@ -29,8 +33,13 @@ _SENSITIVE_KEYS = {
     "addrdetail",
     "address",
     "address_poi",
+    "addrname",
+    "avator",
     "birthday",
+    "content",
     "coordinate",
+    "device_name",
+    "devicedefaultname",
     "email",
     "jigsawcode",
     "kid",
@@ -39,6 +48,8 @@ _SENSITIVE_KEYS = {
     "loginname",
     "lon",
     "longitude",
+    "name",
+    "nickname",
     "password",
     "phone",
     "real_name",
@@ -56,11 +67,13 @@ _SENSITIVE_KEYS = {
 _PARTIAL_KEYS = {
     "bindno",
     "bindurl",
+    "chatid",
     "deviceid",
     "esimid",
     "groupid",
     "imei",
     "openid",
+    "recvid",
     "single_groupid",
     "singlegroupid",
 }
@@ -147,10 +160,11 @@ class SignedAsyncTransport:
 
         url = urljoin(self.config.api_base_url, path)
         merged_query = self._merge_query_params(query_params, signing)
+        logged_url = _redact_url(url)
         LOGGER.debug(
             "HTTP request %s %s headers=%s query=%s json=%s form=%s multipart=%s",
             upper_method,
-            url,
+            logged_url,
             _redact_payload(request_headers),
             _redact_payload(merged_query),
             _redact_payload(prepared_json),
@@ -158,22 +172,36 @@ class SignedAsyncTransport:
             _redact_payload(prepared_multipart),
         )
 
-        response = await self._client.request(
-            upper_method,
-            url,
-            params=merged_query,
-            json=prepared_json,
-            data=prepared_form,
-            files=self._multipart_to_httpx(prepared_multipart),
-            headers=request_headers,
-            timeout=_DEFAULT_TIMEOUT,
-        )
-        response.raise_for_status()
-        payload = response.json()
+        # httpx puts the full URL, token included, in its status errors, so
+        # neither the message nor the cause may leave this method.
+        try:
+            response = await self._client.request(
+                upper_method,
+                url,
+                params=merged_query,
+                json=prepared_json,
+                data=prepared_form,
+                files=self._multipart_to_httpx(prepared_multipart),
+                headers=request_headers,
+                timeout=_DEFAULT_TIMEOUT,
+            )
+            response.raise_for_status()
+        except httpx.HTTPStatusError as exc:
+            raise TransportError(
+                f"The ZTE Kids service answered with HTTP status {exc.response.status_code}"
+            ) from None
+        except httpx.HTTPError as exc:
+            raise TransportError(
+                f"Could not reach the ZTE Kids service ({type(exc).__name__})"
+            ) from None
+        try:
+            payload = response.json()
+        except ValueError:
+            raise TransportError("The ZTE Kids service did not answer with JSON") from None
         LOGGER.debug(
             "HTTP response %s %s status=%s payload=%s",
             upper_method,
-            url,
+            logged_url,
             response.status_code,
             _redact_payload(payload),
         )
@@ -238,7 +266,7 @@ class SignedAsyncTransport:
         return APIEnvelope(code=code, message=message, data=data, raw=payload)
 
 
-def _mask(value: Any) -> str:
+def mask_identifier(value: Any) -> str:
     """Keep the last four characters so log lines stay correlatable."""
     text = str(value)
     if len(text) <= 4:
@@ -246,12 +274,18 @@ def _mask(value: Any) -> str:
     return f"{_REDACTED}{text[-4:]}"
 
 
+def _redact_url(url: str) -> str:
+    return _PATH_IDENTIFIER.sub(
+        lambda match: f"{match[1]}/{mask_identifier(match[2])}", url
+    )
+
+
 def _redact_value(key: str, value: Any) -> Any:
     lowered = key.lower()
     if lowered in _SENSITIVE_KEYS:
         return _REDACTED
     if lowered in _PARTIAL_KEYS and value is not None:
-        return _mask(value)
+        return mask_identifier(value)
     return _redact_payload(value)
 
 
