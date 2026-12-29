@@ -10,11 +10,13 @@ from __future__ import annotations
 
 from unittest.mock import AsyncMock
 
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
 import pytest
-from test_entity_setup import _client, _setup
+from test_entity_setup import CONFIG_PAYLOAD, _client, _setup
 
 from custom_components.zte_kids.const import DOMAIN
+from custom_components.zte_kids.sdk import TransportError
 
 pytestmark = pytest.mark.usefixtures("enable_custom_integrations")
 
@@ -198,8 +200,6 @@ async def test_permissions_send_one_command_each_without_hitting_the_cooldown(
 
 @pytest.mark.asyncio
 async def test_an_unknown_device_target_is_rejected_clearly(hass) -> None:
-    from homeassistant.exceptions import HomeAssistantError
-
     client = _client()
     entry = await _setup(hass, client)
 
@@ -211,6 +211,62 @@ async def test_an_unknown_device_target_is_rejected_clearly(hass) -> None:
             blocking=True,
         )
     assert err.value.translation_key == "unknown_device"
+
+    await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+
+
+PARTIAL_WRITES = [
+    ("set_sos_numbers", {"number_1": "999"}),
+    ("set_power_off_schedule", {"start_time": "23:00", "end_time": "07:00"}),
+    ("set_shutdown_protection", {"password": "4321"}),
+    ("set_shutdown_protection", {"enabled": True}),
+    ("set_task_reminder", {"time": "18:30"}),
+    ("set_task_reminder", {"enabled": True}),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("service", "fields"), PARTIAL_WRITES)
+@pytest.mark.parametrize("answer", [{"return_value": {}}, {"side_effect": TransportError("x")}])
+async def test_a_partial_write_is_refused_when_the_rest_is_unknown(
+    hass, service, fields, answer
+) -> None:
+    client = _client()
+    client.configuration.send_command = AsyncMock()
+    client.configuration.get_system_config = AsyncMock(**answer)
+    entry = await _setup(hass, client)
+
+    with pytest.raises(HomeAssistantError):
+        await hass.services.async_call(
+            DOMAIN, service, {"device_id": _device_id(hass), **fields}, blocking=True
+        )
+    client.configuration.send_command.assert_not_awaited()
+
+    await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+
+
+@pytest.mark.asyncio
+async def test_a_partial_write_uses_what_the_watch_holds_now(hass) -> None:
+    """The first poll failed to read the config, or someone changed it since."""
+    client = _client()
+    client.configuration.send_command = AsyncMock()
+    client.configuration.get_system_config = AsyncMock(side_effect=TransportError("x"))
+    entry = await _setup(hass, client)
+    client.configuration.get_system_config = AsyncMock(return_value=dict(CONFIG_PAYLOAD))
+
+    for service, fields in PARTIAL_WRITES[:3]:
+        await hass.services.async_call(
+            DOMAIN, service, {"device_id": _device_id(hass), **fields}, blocking=True
+        )
+
+    sos, schedule, protection = (
+        call.args[2].payload for call in client.configuration.send_command.await_args_list
+    )
+    assert sos["sos"] == {"sos1": "999", "sos2": "222", "sos3": ""}
+    assert schedule["status"] == 1
+    assert protection["shutdownVo"] == {"status": 1, "shutdownPwd": "4321"}
 
     await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()

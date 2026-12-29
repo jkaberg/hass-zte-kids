@@ -159,6 +159,9 @@
     "schedule_incomplete": {
       "message": "Set both ends of the power-off window before enabling it."
     },
+    "setting_unknown": {
+      "message": "{device} did not report a setting that has to be sent along with this change, so nothing was written. Fill in every field of the action to set it anyway."
+    },
     "device_offline": {
       "message": "{device} is not reachable right now. The watch has to be switched on and have a signal for commands to arrive."
     }
