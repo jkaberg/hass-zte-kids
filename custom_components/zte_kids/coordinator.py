@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from datetime import timedelta
 import logging
@@ -27,12 +27,9 @@ from .const import (
     DEVICE_POLLING_INTERVAL_MAX_SECONDS,
     DEVICE_POLLING_INTERVAL_MIN_SECONDS,
     DOMAIN,
-    FACET_STATUS,
-    FRESHNESS_FACETS,
     LOCATE_POLL_DELAYS_SECONDS,
     MIN_POLL_SCHEDULE_SECONDS,
     SLOW_REFRESH_SECONDS,
-    STATUS_REFRESH_SECONDS,
 )
 from .sdk import APIError, SessionExpiredError, ZTEKidsClient, commands
 from .sdk.commands import Command
@@ -104,7 +101,7 @@ class ZTEKidsDataUpdateCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self._session: Session | None = None
         self._latest_data: CoordinatorData | None = None
         self._device_catalog: dict[str, Device] = {}
-        self._device_fresh_at: dict[str, dict[str, float]] = {}
+        self._device_polled_at: dict[str, float] = {}
         self._force_refresh = False
         self._command_locks: dict[str, asyncio.Lock] = {}
         self._command_last_sent_at: dict[str, float] = {}
@@ -113,8 +110,6 @@ class ZTEKidsDataUpdateCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self._relocate_tasks: dict[str, asyncio.Task[None]] = {}
         self._slow_refresh_at: float | None = None
         self._step_goals: dict[str, int] = {}
-        self._mqtt: Any = None
-        self._push_connected = False
         self._update_polling_interval()
 
     def get_device(self, device_id: str) -> Device | None:
@@ -630,10 +625,9 @@ class ZTEKidsDataUpdateCoordinator(DataUpdateCoordinator[CoordinatorData]):
     async def async_request_device_location_refresh(self, device_id: str) -> None:
         """Ask the watch for a fresh position fix.
 
-        The endpoint only asks; the watch answers asynchronously and the app
-        normally learns the result over MQTT. Polling once immediately would
-        almost always read the previous fix, so the answer is polled for over
-        a short bounded window instead.
+        The endpoint only asks; the watch answers asynchronously. Polling once
+        immediately would almost always read the previous fix, so the answer
+        is polled for over a short bounded window instead.
         """
         device = self._require_device(device_id)
 
@@ -851,8 +845,7 @@ class ZTEKidsDataUpdateCoordinator(DataUpdateCoordinator[CoordinatorData]):
                         fallback=existing_snapshot.config if existing_snapshot else {},
                     )
                     snapshots[device.device_id] = replace(related_snapshot, config=config)
-                    # A poll reads the lot, so it satisfies every facet.
-                    self._mark_fresh(device.device_id, FRESHNESS_FACETS, now)
+                    self._device_polled_at[device.device_id] = now
                     polled_ids.append(device.device_id)
                 except Exception as exc:  # pragma: no cover - network boundary
                     LOGGER.debug("Failed to refresh device %s: %s", device.device_id, exc)
@@ -865,9 +858,9 @@ class ZTEKidsDataUpdateCoordinator(DataUpdateCoordinator[CoordinatorData]):
             extras = await self._async_collect_extras(polled_ids, now=now)
 
             self._device_catalog = current_catalog
-            self._device_fresh_at = {
-                device_id: facets
-                for device_id, facets in self._device_fresh_at.items()
+            self._device_polled_at = {
+                device_id: polled_at
+                for device_id, polled_at in self._device_polled_at.items()
                 if device_id in current_catalog
             }
             data = CoordinatorData(
@@ -886,84 +879,6 @@ class ZTEKidsDataUpdateCoordinator(DataUpdateCoordinator[CoordinatorData]):
             ) from exc
         except Exception as exc:  # pragma: no cover - network boundary
             raise UpdateFailed(str(exc)) from exc
-
-    # ---- real-time push ----
-
-    @property
-    def session(self) -> Session | None:
-        if self._session is not None:
-            return self._session
-        return self._latest_data.session if self._latest_data else None
-
-    def group_ids(self) -> list[str]:
-        """Chat-group ids for every tracked device, for topic subscription."""
-        ids: list[str] = []
-        for device_id in (self._latest_data.devices if self._latest_data else {}):
-            device = self.get_device(device_id)
-            if device is not None and device.group_id:
-                ids.append(device.group_id)
-        for device in self._device_catalog.values():
-            if device.group_id and device.group_id not in ids:
-                ids.append(device.group_id)
-        return ids
-
-    @property
-    def push_connected(self) -> bool:
-        return self._push_connected
-
-    @callback
-    def async_set_push_connected(self, connected: bool) -> None:
-        """Record whether the stream is up. This is diagnostic only.
-
-        Connection state deliberately has no say in polling. The broker can
-        accept a connection and then never send anything, which from here is
-        indistinguishable from a healthy stream; only data that has actually
-        arrived is allowed to move a deadline.
-        """
-        if self._push_connected == connected:
-            return
-        self._push_connected = connected
-        self.async_update_listeners()
-
-    @callback
-    def async_apply_push_snapshot(
-        self,
-        device_id: str,
-        snapshot: DeviceSnapshot,
-        *,
-        facets: tuple[str, ...],
-    ) -> None:
-        """Apply a pushed value straight to a device's state.
-
-        The event only satisfies the facets it carries; every other deadline
-        stands. Recomputing the interval before handing the data over matters,
-        because async_set_updated_data reschedules the refresh timer: doing it
-        in this order is what makes the timer land on the next deadline rather
-        than a full interval past this event.
-        """
-        data = self._latest_data
-        if data is None or device_id not in data.devices:
-            return
-        data.devices[device_id] = snapshot
-        self._mark_fresh(device_id, facets, monotonic())
-        self._update_polling_interval()
-        self.async_set_updated_data(data)
-
-    @callback
-    def async_schedule_push_refresh(self) -> None:
-        """Read state after an event that only said "something changed"."""
-        self._force_refresh = True
-        self.config_entry.async_create_background_task(
-            self.hass,
-            self.async_request_refresh(),
-            name=f"{DOMAIN}_push_refresh",
-        )
-
-    @callback
-    def async_push_session_invalidated(self) -> None:
-        """The account signed in elsewhere, so our token is dead."""
-        self._session = None
-        self.config_entry.async_start_reauth(self.hass)
 
     async def async_shutdown(self) -> None:
         for task in list(self._relocate_tasks.values()):
@@ -1034,59 +949,20 @@ class ZTEKidsDataUpdateCoordinator(DataUpdateCoordinator[CoordinatorData]):
         if self._listeners and self.update_interval is not None:
             self._schedule_refresh()
 
-    def facet_ages(self, device_id: str) -> dict[str, float | None]:
-        """Seconds since each facet was last current, for diagnostics.
-
-        This is the answer to "is the event stream actually delivering?" that
-        connection state cannot give: a live stream keeps the location and
-        battery ages well under the configured interval, a silent one lets
-        them climb to it and no further, because polling takes over.
-        """
-        record = self._device_fresh_at.get(device_id, {})
-        now = monotonic()
-        return {
-            facet: (now - record[facet]) if facet in record else None
-            for facet in FRESHNESS_FACETS
-        }
-
-    def _mark_fresh(self, device_id: str, facets: Iterable[str], now: float) -> None:
-        """Record that these facets of a device's state are current."""
-        record = self._device_fresh_at.setdefault(device_id, {})
-        for facet in facets:
-            record[facet] = now
-
-    def _facet_max_age(self, device_id: str, facet: str) -> float:
-        """How stale a facet may get before it has to be read again."""
-        interval = self.device_polling_interval(device_id)
-        if facet == FACET_STATUS:
-            # Nothing pushes these, and they do not need a position fix's
-            # freshness - but never read them less often than asked for.
-            return max(STATUS_REFRESH_SECONDS, interval)
-        return interval
+    def device_data_age(self, device_id: str) -> float | None:
+        """Seconds since this device was last polled, for diagnostics."""
+        polled_at = self._device_polled_at.get(device_id)
+        return None if polled_at is None else monotonic() - polled_at
 
     def _staleness_deadline(self, device_id: str) -> float | None:
-        """When this device next goes stale, or None if it has never been read.
-
-        The earliest facet wins: a poll refreshes all of them, so one expired
-        facet is reason enough to go.
-        """
-        record = self._device_fresh_at.get(device_id)
-        if not record:
+        """When this device next goes stale, or None if it has never been read."""
+        polled_at = self._device_polled_at.get(device_id)
+        if polled_at is None:
             return None
-        return min(
-            record.get(facet, 0.0) + self._facet_max_age(device_id, facet)
-            for facet in FRESHNESS_FACETS
-        )
+        return polled_at + self.device_polling_interval(device_id)
 
     def _polling_update_interval_seconds(self) -> float | None:
-        """How long until the next facet of any device goes stale.
-
-        Polling is a deadline, not a cadence. Events that carry data push
-        their facet's deadline out, so the timer only ever fires for what the
-        stream has not delivered; a stream that goes quiet costs nothing,
-        because the deadlines expire on their own and polling resumes at
-        exactly the interval that was asked for.
-        """
+        """How long until the next device goes stale."""
         device_ids = self._tracked_device_ids()
         if not device_ids:
             return DEFAULT_POLLING_INTERVAL_SECONDS

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-import logging
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.helpers import config_validation as cv
@@ -24,10 +23,6 @@ if TYPE_CHECKING:
 class RuntimeData:
     client: ZTEKidsClient
     coordinator: ZTEKidsDataUpdateCoordinator
-    push: Any = None
-    #: The push setting as last applied, so an options change can be told
-    #: apart from a save that left it alone.
-    push_enabled: bool = False
 
 
 if TYPE_CHECKING:
@@ -35,10 +30,6 @@ if TYPE_CHECKING:
 else:
     ZTEKidsConfigEntry = Any
 
-
-LOGGER = logging.getLogger(__name__)
-
-LOGGER = logging.getLogger(__name__)
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
@@ -61,6 +52,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ZTEKidsConfigEntry) -> b
     if CONF_SCAN_INTERVAL in entry_data:
         entry_data.pop(CONF_SCAN_INTERVAL)
         hass.config_entries.async_update_entry(entry, data=entry_data)
+    if "enable_push" in entry.options:
+        # left over from the event stream, which was removed in 0.6.0
+        options = {key: value for key, value in entry.options.items() if key != "enable_push"}
+        hass.config_entries.async_update_entry(entry, options=options)
 
     client = ZTEKidsClient(
         environment=Environment.PRODUCTION,
@@ -90,37 +85,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ZTEKidsConfigEntry) -> b
         await client.aclose()
         raise
 
-    await _async_start_push(hass, entry)
     entry.async_on_unload(entry.add_update_listener(_async_options_updated))
     return True
-
-
-async def _async_start_push(hass: HomeAssistant, entry: ZTEKidsConfigEntry) -> None:
-    """Open the real-time event stream, if it is turned on.
-
-    Push is strictly additive and off by default. A broker that refuses us or
-    has gone away leaves the integration exactly as it was, polling over HTTP.
-    """
-    from .const import CONF_ENABLE_PUSH, DEFAULT_ENABLE_PUSH
-
-    enabled = entry.options.get(CONF_ENABLE_PUSH, DEFAULT_ENABLE_PUSH)
-    entry.runtime_data.push_enabled = enabled
-    if not enabled:
-        return
-
-    from .push import ZTEKidsPushManager
-
-    manager = ZTEKidsPushManager(hass, entry.runtime_data.coordinator)
-    try:
-        await manager.async_start()
-    except Exception as err:
-        LOGGER.warning(
-            "Could not open the ZTE Kids event stream; continuing with polling: %s",
-            err,
-        )
-        return
-
-    entry.runtime_data.push = manager
 
 
 async def _async_options_updated(hass: HomeAssistant, entry: ZTEKidsConfigEntry) -> None:
@@ -129,30 +95,9 @@ async def _async_options_updated(hass: HomeAssistant, entry: ZTEKidsConfigEntry)
     The polling number and switch write their setting straight into the entry
     options, so reloading here would take every entity unavailable for the
     length of a full setup - a fresh login included - to land a change the
-    coordinator can apply live. Only the event stream owns anything that has
-    to be built or torn down, and it can be started and stopped on its own.
+    coordinator can apply live.
     """
-    from .const import CONF_ENABLE_PUSH, DEFAULT_ENABLE_PUSH
-
-    runtime_data = entry.runtime_data
-    runtime_data.coordinator.async_options_updated()
-
-    enabled = entry.options.get(CONF_ENABLE_PUSH, DEFAULT_ENABLE_PUSH)
-    if enabled == runtime_data.push_enabled:
-        # Only the polling settings moved. Deliberately not a reconnect hook:
-        # a stream that failed to open is paho's to retry, not something a
-        # nudge of the polling interval should go and poke.
-        return
-
-    if enabled:
-        await _async_start_push(hass, entry)
-        return
-
-    runtime_data.push_enabled = False
-    if runtime_data.push is not None:
-        await runtime_data.push.async_stop()
-        runtime_data.push = None
-        runtime_data.coordinator.async_set_push_connected(False)
+    entry.runtime_data.coordinator.async_options_updated()
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ZTEKidsConfigEntry) -> bool:
@@ -163,9 +108,6 @@ async def async_unload_entry(hass: HomeAssistant, entry: ZTEKidsConfigEntry) -> 
         return False
 
     runtime_data = entry.runtime_data
-    if runtime_data.push is not None:
-        await runtime_data.push.async_stop()
-        runtime_data.push = None
     await runtime_data.coordinator.async_shutdown()
     await runtime_data.client.aclose()
     return True

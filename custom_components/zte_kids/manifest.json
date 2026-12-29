@@ -7,16 +7,14 @@
   "config_flow": true,
   "documentation": "https://github.com/jkaberg/hass-zte-kids#installation",
   "integration_type": "hub",
-  "iot_class": "cloud_push",
+  "iot_class": "cloud_polling",
   "issue_tracker": "https://github.com/jkaberg/hass-zte-kids/issues",
   "loggers": [
     "custom_components.zte_kids",
-    "custom_components.zte_kids.sdk.http",
-    "custom_components.zte_kids.sdk.mqtt"
+    "custom_components.zte_kids.sdk.http"
   ],
   "requirements": [
-    "httpx>=0.27,<1",
-    "paho-mqtt>=1.6"
+    "httpx>=0.27,<1"
   ],
   "version": "0.5.2"
 }

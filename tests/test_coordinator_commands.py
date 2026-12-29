@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from time import monotonic
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
@@ -265,3 +266,18 @@ async def test_other_api_errors_remain_integration_failures(hass) -> None:
         await coordinator.async_send_command("imei-1", commands.RESTART)
 
     assert err.value.translation_key == "command_failed"
+
+
+@pytest.mark.asyncio
+async def test_the_next_poll_lands_on_the_stalest_watch(hass) -> None:
+    """Deadlines are per watch, so a fresh one cannot hold up a stale one."""
+    coordinator = _coordinator(hass, MagicMock())
+    coordinator.data.devices["imei-2"] = DeviceSnapshot(
+        device=Device(device_id="imei-2", name="Watch 2"), raw={"imei": "imei-2"}
+    )
+    now = monotonic()
+    coordinator._device_polled_at = {"imei-1": now, "imei-2": now - 1500}
+    coordinator._update_polling_interval()
+
+    due_in = coordinator.device_polling_interval("imei-2") - 1500
+    assert coordinator.update_interval.total_seconds() == pytest.approx(due_in, abs=2)

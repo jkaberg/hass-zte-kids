@@ -163,17 +163,6 @@
       "message": "{device} is not reachable right now. The watch has to be switched on and have a signal for commands to arrive."
     }
   },
-  "options": {
-    "step": {
-      "init": {
-        "title": "ZTE Kids options",
-        "description": "Real-time updates keep a connection open to the vendor's message broker, so location and battery arrive as they happen rather than on the polling interval. Polling continues underneath either way, so turning this off costs nothing but freshness.",
-        "data": {
-          "enable_push": "Real-time updates"
-        }
-      }
-    }
-  },
   "services": {
     "set_sos_numbers": {
       "name": "Set SOS numbers",

@@ -4,12 +4,11 @@ from typing import Any
 
 from homeassistant import config_entries
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
-from homeassistant.core import callback
 from homeassistant.data_entry_flow import FlowResult
 from homeassistant.helpers.httpx_client import get_async_client
 import voluptuous as vol
 
-from .const import CONF_ENABLE_PUSH, DEFAULT_ENABLE_PUSH, DOMAIN
+from .const import DOMAIN
 from .sdk import Environment, ZTEKidsClient
 from .sdk.exceptions import CaptchaRequiredError, ZTEKidsError
 from .sdk.models import Credentials
@@ -17,13 +16,6 @@ from .sdk.models import Credentials
 
 class ZTEKidsConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     VERSION = 1
-
-    @staticmethod
-    @callback
-    def async_get_options_flow(
-        config_entry: config_entries.ConfigEntry,
-    ) -> ZTEKidsOptionsFlow:
-        return ZTEKidsOptionsFlow()
 
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> FlowResult:
         return await self._async_step_configure(user_input)
@@ -136,21 +128,3 @@ class ZTEKidsConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             )
         finally:
             await client.aclose()
-
-
-class ZTEKidsOptionsFlow(config_entries.OptionsFlow):
-    """Settings that change how the integration talks to the service."""
-
-    async def async_step_init(
-        self, user_input: dict[str, Any] | None = None
-    ) -> FlowResult:
-        if user_input is not None:
-            return self.async_create_entry(data={**self.config_entry.options, **user_input})
-
-        current = self.config_entry.options.get(CONF_ENABLE_PUSH, DEFAULT_ENABLE_PUSH)
-        return self.async_show_form(
-            step_id="init",
-            data_schema=vol.Schema(
-                {vol.Required(CONF_ENABLE_PUSH, default=current): bool}
-            ),
-        )
