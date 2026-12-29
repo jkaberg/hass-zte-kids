@@ -1,7 +1,7 @@
 # ZTE Kids Integration for Home Assistant
 
 [![GitHub Release](https://img.shields.io/github/v/release/jkaberg/hass-zte-kids)](https://github.com/jkaberg/hass-zte-kids/releases/latest)
-[![HACS Custom](https://img.shields.io/badge/HACS-Custom-41BDF5.svg)](https://hacs.xyz/docs/faq/custom_repositories/)
+[![Marketplace Custom](https://img.shields.io/badge/Marketplace-Custom-41BDF5.svg)](https://www.home-assistant.io/integrations/marketplace/#custom-repositories)
 [![Validate](https://github.com/jkaberg/hass-zte-kids/actions/workflows/validate.yml/badge.svg)](https://github.com/jkaberg/hass-zte-kids/actions/workflows/validate.yml)
 [![Quality](https://github.com/jkaberg/hass-zte-kids/actions/workflows/quality.yml/badge.svg)](https://github.com/jkaberg/hass-zte-kids/actions/workflows/quality.yml)
 [![License](https://img.shields.io/github/license/jkaberg/hass-zte-kids)](LICENSE)
@@ -11,16 +11,37 @@ Home Assistant custom integration for ZTE Kids watches.
 
 ## Installation
 
-### Option 1: HACS (Custom Repository)
+### Option 1: Marketplace (recommended)
 
-[![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=jkaberg&repository=hass-zte-kids&category=Integration)
+The [Marketplace](https://www.home-assistant.io/integrations/marketplace/) is built into Home Assistant 2026.11 and newer. It was previously known as HACS.
 
-1. Open HACS -> Integrations.
-2. Open the menu (...) -> Custom repositories.
-3. Add `https://github.com/jkaberg/hass-zte-kids` as `Integration`.
-4. Install `ZTE Kids`.
-5. Restart Home Assistant.
-6. Add `ZTE Kids` from `Settings -> Devices & Services`.
+[![Open your Home Assistant instance and open this repository in the Marketplace.](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=jkaberg&repository=hass-zte-kids&category=integration)
+
+1. Click the button above and confirm adding the repository. The Marketplace asks you to connect a GitHub account if you haven't already.
+2. Select **Install**, check the version and select **Install** again.
+3. The setup page for `ZTE Kids` opens when the installation is done. If it doesn't, restart Home Assistant if it asks for it, then go to **Settings > Devices & services > Add integration** and search for `ZTE Kids`.
+
+If the button doesn't work, add the repository by hand and continue from step 2:
+
+1. Go to **Settings > Marketplace** and select **Add from link** in the upper-right corner.
+2. Enter `https://github.com/jkaberg/hass-zte-kids` and select **Add**.
+3. Open `ZTE Kids` from the list.
+
+> [!NOTE]
+> The integration is [waiting for review](https://github.com/hacs/default/pull/16575) to be included in the Marketplace catalog. Until then it doesn't show up in the search before the repository is added as above.
+
+<details>
+<summary>Home Assistant 2026.10 or older (HACS)</summary>
+
+Requires [HACS](https://hacs.xyz/docs/use/) to be installed.
+
+1. Open HACS, then the three-dot menu in the top right > **Custom repositories**.
+2. Add `https://github.com/jkaberg/hass-zte-kids` with the type **Integration**.
+3. Search for `ZTE Kids` in HACS, open it and select **Download**.
+4. Restart Home Assistant.
+5. Go to **Settings > Devices & services > Add integration** and search for `ZTE Kids`.
+
+</details>
 
 ### Option 2: Manual
 
@@ -28,7 +49,7 @@ Home Assistant custom integration for ZTE Kids watches.
 2. Create `custom_components/` if needed.
 3. Copy `custom_components/zte_kids/` from this repository into your Home Assistant config.
 4. Restart Home Assistant.
-5. Add `ZTE Kids` from `Settings -> Devices & Services`.
+5. Go to **Settings > Devices & services > Add integration** and search for `ZTE Kids`.
 
 ## Initial setup
 
@@ -38,7 +59,7 @@ Configuration is UI-only via the Home Assistant config flow.
 > Use a dedicated ZTE Kids account for the integration. Logging in through Home Assistant will invalidate the session in the mobile app, so using a dedicated account helps avoid being logged out on your main account.
 
 > [!IMPORTANT]
-> If the upstream account requires an interactive captcha or verification challenge, setup will abort. The integration can detect that flow, but Home Assistant cannot complete it.
+> If the upstream account requires an interactive captcha or verification challenge, setup shows an error and can't continue. The integration can detect that flow, but Home Assistant cannot complete it.
 
 | Field | Required | Default | Description |
 |---|---|---|---|
@@ -47,6 +68,10 @@ Configuration is UI-only via the Home Assistant config flow.
 
 > [!TIP]
 > If authentication fails, verify the username and password first. If those are correct, retry from the app and check whether the account is being forced through a captcha challenge.
+
+An expired session is renewed automatically with the stored password. If the
+login itself is refused, Home Assistant asks for the password again. To change
+it yourself, use **Reconfigure** on the integration.
 
 ## How data stays fresh
 
@@ -58,6 +83,12 @@ account without waking the watch.
 The vendor app also uses an MQTT broker for live updates. This integration does
 not connect to it, because the broker has no TLS endpoint with a certificate
 that can be verified.
+
+> [!IMPORTANT]
+> Versions before 0.6.0 had a "Real-time updates" option using that broker. It
+> is removed, and so are the `zte_kids_message` and `zte_kids_safe_zone` events.
+> Automations using them can trigger on the safe zone `binary_sensor` or the
+> unread messages `sensor` instead, which update on each poll.
 
 ## Available entities
 
@@ -92,7 +123,7 @@ That keeps it correct at any polling interval.
 | `button` Find watch | Makes the watch ring. |
 | `button` Restart watch | Reboots the watch. |
 | `button` Power off watch | Powers the watch off. **Disabled by default** — see below. |
-| `notify` Message | Sends a text message to the watch. |
+| `notify` Message | Sends a text message to the watch, up to 500 characters. |
 
 Send a message from an automation with the standard notify action:
 
@@ -182,9 +213,10 @@ What each logger shows:
 - `custom_components.zte_kids.coordinator`: polling decisions, skipped snapshot updates, and force-refresh behavior.
 - `custom_components.zte_kids.sdk.http`: outbound request method/path plus redacted query/body/header data, and redacted JSON responses.
 
-Debug logs redact secrets and personal data — tokens, SOS numbers, the
-shutdown code, coordinates and addresses are replaced, and identifiers such as
+Debug logs redact secrets and personal data: tokens, names, message text, SOS
+numbers, the shutdown code, coordinates and addresses are replaced, and identifiers such as
 the IMEI keep only their last four characters so lines stay correlatable.
 
 For bug reports, prefer the integration's **Download diagnostics** button on
-the config entry — it captures the same state with the same redaction.
+the config entry. It captures the same state with names, ids and addresses
+redacted.
