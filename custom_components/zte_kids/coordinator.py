@@ -31,7 +31,7 @@ from .const import (
     MIN_POLL_SCHEDULE_SECONDS,
     SLOW_REFRESH_SECONDS,
 )
-from .sdk import APIError, SessionExpiredError, ZTEKidsClient, commands
+from .sdk import APIError, AuthenticationError, SessionExpiredError, ZTEKidsClient, commands
 from .sdk.commands import Command
 from .sdk.http import mask_identifier
 from .sdk.models import (
@@ -264,8 +264,7 @@ class ZTEKidsDataUpdateCoordinator(DataUpdateCoordinator[CoordinatorData]):
     async def _try(self, awaitable, what: str):
         """Await ``awaitable``, returning ``None`` if it fails.
 
-        A session expiry still propagates: that needs re-authentication, not a
-        shrug.
+        A session expiry still propagates: that needs a new login, not a shrug.
         """
         try:
             return await awaitable
@@ -586,8 +585,8 @@ class ZTEKidsDataUpdateCoordinator(DataUpdateCoordinator[CoordinatorData]):
                     await self._async_send_message_modern(session, device, message)
                     self._command_last_sent_at[device_id] = monotonic()
                     return
-                except ConfigEntryAuthFailed:
-                    # An auth failure is not evidence that this device needs the
+                except (ConfigEntryAuthFailed, UpdateFailed):
+                    # A failed login is not evidence that this device needs the
                     # legacy path; retrying there would only fail again.
                     raise
                 except Exception as exc:
@@ -758,19 +757,28 @@ class ZTEKidsDataUpdateCoordinator(DataUpdateCoordinator[CoordinatorData]):
             },
         )
 
+    async def _async_login(self) -> Session:
+        """Log in with the stored password.
+
+        Only an answer that refuses the login, or wants a captcha, is worth
+        asking the user about. Anything else is an outage that passes.
+        """
+        self._session = None
+        try:
+            self._session = await self.client.auth.login(self.credentials)
+        except (APIError, AuthenticationError) as exc:
+            raise ConfigEntryAuthFailed(f"ZTE Kids refused the login: {exc}") from exc
+        except Exception as exc:
+            raise UpdateFailed(f"Could not log in to ZTE Kids: {exc}") from exc
+        return self._session
+
     async def _async_session(self) -> Session:
         if self._session is not None:
             return self._session
         if self._latest_data is not None:
             self._session = self._latest_data.session
             return self._session
-        try:
-            self._session = await self.client.auth.login(self.credentials)
-        except Exception as exc:
-            raise ConfigEntryAuthFailed(
-                "ZTE Kids session is not available and re-authentication failed"
-            ) from exc
-        return self._session
+        return await self._async_login()
 
     async def _with_session_retry(self, action, session: Session):
         """Run ``action`` and re-login once if the session was invalidated.
@@ -782,15 +790,7 @@ class ZTEKidsDataUpdateCoordinator(DataUpdateCoordinator[CoordinatorData]):
             return await action(session)
         except SessionExpiredError:
             LOGGER.debug("ZTE Kids session expired mid-command; re-authenticating")
-            self._session = None
-            try:
-                refreshed = await self.client.auth.login(self.credentials)
-            except Exception as exc:
-                raise ConfigEntryAuthFailed(
-                    "ZTE Kids session was invalidated; reauthentication is required"
-                ) from exc
-            self._session = refreshed
-            return await action(refreshed)
+            return await action(await self._async_login())
 
     def _command_error(self, device: Device, exc: Exception) -> Exception:
         if isinstance(exc, (HomeAssistantError, ConfigEntryAuthFailed)):
@@ -817,101 +817,112 @@ class ZTEKidsDataUpdateCoordinator(DataUpdateCoordinator[CoordinatorData]):
         )
 
     async def _async_update_data(self) -> CoordinatorData:
+        force_refresh = self._force_refresh
+        self._force_refresh = False
         try:
             if self._session is None:
-                self._session = await self.client.auth.login(self.credentials)
-
-            if self._latest_data is None or self._latest_data.session != self._session:
-                profile = await self.client.auth.query_profile(self._session)
-            else:
-                profile = self._latest_data.profile
-            devices = await self.client.devices.list_related_devices(self._session)
-            force_refresh = self._force_refresh
-            self._force_refresh = False
-            previous_snapshots = (
-                dict(self._latest_data.devices) if self._latest_data is not None else {}
-            )
-            current_catalog: dict[str, Device] = {}
-            now = monotonic()
-
-            snapshots: dict[str, DeviceSnapshot] = {}
-            polled_ids: list[str] = []
-            for device in devices:
-                if not device.device_id:
-                    continue
-                current_catalog[device.device_id] = device
-                existing_snapshot = previous_snapshots.get(device.device_id)
-                if not self._should_poll_device(
-                    device.device_id,
-                    now=now,
-                    existing_snapshot=existing_snapshot,
-                    force_refresh=force_refresh,
-                ):
-                    if existing_snapshot is not None:
-                        snapshots[device.device_id] = replace(
-                            existing_snapshot,
-                            device=_merge_device_metadata(device, existing_snapshot.device),
-                        )
-                    LOGGER.debug(
-                        "Skipping poll for device %s: enabled=%s interval=%ss",
-                        mask_identifier(device.device_id),
-                        self.device_polling_enabled(device.device_id),
-                        self.device_polling_interval(device.device_id),
-                    )
-                    continue
-                try:
-                    related_snapshot = DeviceSnapshot.from_payload(_device_to_payload(device))
-                    if existing_snapshot is not None:
-                        related_snapshot = _merge_related_snapshot(
-                            related_snapshot,
-                            existing_snapshot,
-                            device=device,
-                        )
-                    else:
-                        related_snapshot = replace(related_snapshot, device=device)
-                    config = await self._async_read_config(
-                        device.device_id,
-                        fallback=existing_snapshot.config if existing_snapshot else {},
-                    )
-                    snapshots[device.device_id] = replace(related_snapshot, config=config)
-                    self._device_polled_at[device.device_id] = now
-                    polled_ids.append(device.device_id)
-                except Exception as exc:  # pragma: no cover - network boundary
-                    LOGGER.debug(
-                        "Failed to refresh device %s: %s",
-                        mask_identifier(device.device_id),
-                        exc,
-                    )
-                    if existing_snapshot is not None:
-                        snapshots[device.device_id] = replace(
-                            existing_snapshot,
-                            device=_merge_device_metadata(device, existing_snapshot.device),
-                        )
-
-            extras = await self._async_collect_extras(polled_ids, now=now)
-
-            self._device_catalog = current_catalog
-            self._device_polled_at = {
-                device_id: polled_at
-                for device_id, polled_at in self._device_polled_at.items()
-                if device_id in current_catalog
-            }
-            data = CoordinatorData(
-                session=self._session,
-                profile=profile,
-                devices=snapshots,
-                **extras,
-            )
-            self._latest_data = data
-            self._update_polling_interval()
-            return data
-        except SessionExpiredError as exc:
-            self._session = None
-            raise ConfigEntryAuthFailed(
-                "ZTE Kids session was invalidated; reauthentication is required"
-            ) from exc
-        except Exception as exc:  # pragma: no cover - network boundary
+                await self._async_login()
+            try:
+                return await self._async_poll(force_refresh=force_refresh)
+            except SessionExpiredError:
+                # routine: the phone app takes the session whenever it logs in
+                LOGGER.debug("ZTE Kids session expired; logging in again")
+                await self._async_login()
+                return await self._async_poll(force_refresh=force_refresh)
+        except Exception as exc:
+            self._force_refresh = self._force_refresh or force_refresh
+            if isinstance(exc, SessionExpiredError):
+                self._session = None
+            if isinstance(exc, ConfigEntryAuthFailed | UpdateFailed):
+                raise
             raise UpdateFailed(str(exc)) from exc
+
+    async def _async_poll(self, *, force_refresh: bool) -> CoordinatorData:
+        if self._latest_data is None or self._latest_data.session != self._session:
+            profile = await self.client.auth.query_profile(self._session)
+        else:
+            profile = self._latest_data.profile
+        devices = await self.client.devices.list_related_devices(self._session)
+        previous_snapshots = (
+            dict(self._latest_data.devices) if self._latest_data is not None else {}
+        )
+        current_catalog: dict[str, Device] = {}
+        now = monotonic()
+
+        snapshots: dict[str, DeviceSnapshot] = {}
+        polled_ids: list[str] = []
+        for device in devices:
+            if not device.device_id:
+                continue
+            current_catalog[device.device_id] = device
+            existing_snapshot = previous_snapshots.get(device.device_id)
+            if not self._should_poll_device(
+                device.device_id,
+                now=now,
+                existing_snapshot=existing_snapshot,
+                force_refresh=force_refresh,
+            ):
+                if existing_snapshot is not None:
+                    snapshots[device.device_id] = replace(
+                        existing_snapshot,
+                        device=_merge_device_metadata(device, existing_snapshot.device),
+                    )
+                LOGGER.debug(
+                    "Skipping poll for device %s: enabled=%s interval=%ss",
+                    mask_identifier(device.device_id),
+                    self.device_polling_enabled(device.device_id),
+                    self.device_polling_interval(device.device_id),
+                )
+                continue
+            try:
+                related_snapshot = DeviceSnapshot.from_payload(_device_to_payload(device))
+                if existing_snapshot is not None:
+                    related_snapshot = _merge_related_snapshot(
+                        related_snapshot,
+                        existing_snapshot,
+                        device=device,
+                    )
+                else:
+                    related_snapshot = replace(related_snapshot, device=device)
+                config = await self._async_read_config(
+                    device.device_id,
+                    fallback=existing_snapshot.config if existing_snapshot else {},
+                )
+                snapshots[device.device_id] = replace(related_snapshot, config=config)
+                polled_ids.append(device.device_id)
+            except SessionExpiredError:
+                raise
+            except Exception as exc:  # pragma: no cover - network boundary
+                LOGGER.debug(
+                    "Failed to refresh device %s: %s",
+                    mask_identifier(device.device_id),
+                    exc,
+                )
+                if existing_snapshot is not None:
+                    snapshots[device.device_id] = replace(
+                        existing_snapshot,
+                        device=_merge_device_metadata(device, existing_snapshot.device),
+                    )
+
+        extras = await self._async_collect_extras(polled_ids, now=now)
+
+        self._device_catalog = current_catalog
+        # only now, or a poll cut short by an expired session would count
+        self._device_polled_at.update(dict.fromkeys(polled_ids, now))
+        self._device_polled_at = {
+            device_id: polled_at
+            for device_id, polled_at in self._device_polled_at.items()
+            if device_id in current_catalog
+        }
+        data = CoordinatorData(
+            session=self._session,
+            profile=profile,
+            devices=snapshots,
+            **extras,
+        )
+        self._latest_data = data
+        self._update_polling_interval()
+        return data
 
     async def async_shutdown(self) -> None:
         for task in list(self._relocate_tasks.values()):
