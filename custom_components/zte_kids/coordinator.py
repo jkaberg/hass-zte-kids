@@ -33,6 +33,7 @@ from .const import (
 )
 from .sdk import APIError, SessionExpiredError, ZTEKidsClient, commands
 from .sdk.commands import Command
+from .sdk.http import mask_identifier
 from .sdk.models import (
     AccountProfile,
     ChatSession,
@@ -209,12 +210,12 @@ class ZTEKidsDataUpdateCoordinator(DataUpdateCoordinator[CoordinatorData]):
         for device_id in device_ids:
             rows = await self._try(
                 self.client.sport.query_daily(self._session, device_id),
-                f"activity for {device_id}",
+                f"activity for {mask_identifier(device_id)}",
             )
             if slow_due:
                 aim = await self._try(
                     self.client.sport.query_aim(self._session, device_id),
-                    f"step goal for {device_id}",
+                    f"step goal for {mask_identifier(device_id)}",
                 )
                 if isinstance(aim, dict):
                     goal = _coerce_optional_int(aim.get("aim"))
@@ -229,14 +230,14 @@ class ZTEKidsDataUpdateCoordinator(DataUpdateCoordinator[CoordinatorData]):
             if slow_due:
                 payload = await self._try(
                     self.client.devices.query_firmware(self._session, device_id),
-                    f"firmware for {device_id}",
+                    f"firmware for {mask_identifier(device_id)}",
                 )
                 if payload is not None:
                     firmware[device_id] = FirmwareInfo.from_payload(payload)
 
                 rules = await self._try(
                     self.client.guard.list_rules(self._session, device_id),
-                    f"safe zones for {device_id}",
+                    f"safe zones for {mask_identifier(device_id)}",
                 )
                 if rules is not None:
                     parsed = [GuardRule.from_payload(rule) for rule in rules]
@@ -293,7 +294,9 @@ class ZTEKidsDataUpdateCoordinator(DataUpdateCoordinator[CoordinatorData]):
         except SessionExpiredError:
             raise
         except Exception as exc:  # pragma: no cover - network boundary
-            LOGGER.debug("Failed to read config for device %s: %s", device_id, exc)
+            LOGGER.debug(
+                "Failed to read config for device %s: %s", mask_identifier(device_id), exc
+            )
             return dict(fallback)
         return dict(payload) if payload else dict(fallback)
 
@@ -359,7 +362,7 @@ class ZTEKidsDataUpdateCoordinator(DataUpdateCoordinator[CoordinatorData]):
         LOGGER.debug(
             "Sent ZTE Kids command type=%s to device %s",
             int(command.command_type),
-            device.device_id,
+            mask_identifier(device.device_id),
         )
 
         if refresh:
@@ -565,7 +568,7 @@ class ZTEKidsDataUpdateCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 except Exception as exc:
                     LOGGER.debug(
                         "TinyChat send failed for device %s, falling back to gateway: %s",
-                        device.device_id,
+                        mask_identifier(device.device_id),
                         exc,
                     )
                     self._chat_sessions.pop(device_id, None)
@@ -603,7 +606,7 @@ class ZTEKidsDataUpdateCoordinator(DataUpdateCoordinator[CoordinatorData]):
             )
             if chat_session is None or not chat_session.chat_id:
                 raise HomeAssistantError(
-                    f"No chat conversation found for {device.name or device.device_id}"
+                    "No chat conversation found for this watch"
                 )
             self._chat_sessions[device.device_id] = chat_session
 
@@ -635,7 +638,7 @@ class ZTEKidsDataUpdateCoordinator(DataUpdateCoordinator[CoordinatorData]):
             self._enforce_cooldown(device)
             session = await self._async_session()
             try:
-                response = await self._with_session_retry(
+                await self._with_session_retry(
                     lambda active: self.client.devices.request_location_refresh(
                         active, device.device_id
                     ),
@@ -647,9 +650,8 @@ class ZTEKidsDataUpdateCoordinator(DataUpdateCoordinator[CoordinatorData]):
             self._command_last_sent_at[device_id] = monotonic()
 
         LOGGER.debug(
-            "Requested ZTE Kids location refresh for device %s response=%s",
-            device.device_id,
-            response,
+            "Requested ZTE Kids location refresh for device %s",
+            mask_identifier(device.device_id),
         )
 
         self._force_refresh = True
@@ -665,7 +667,7 @@ class ZTEKidsDataUpdateCoordinator(DataUpdateCoordinator[CoordinatorData]):
         task = self.config_entry.async_create_background_task(
             self.hass,
             self._async_poll_for_fix(device_id),
-            name=f"{DOMAIN}_locate_{device_id}",
+            name=f"{DOMAIN}_locate_{mask_identifier(device_id)}",
         )
         self._relocate_tasks[device_id] = task
 
@@ -680,7 +682,9 @@ class ZTEKidsDataUpdateCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 current = self._location_timestamp(device_id)
                 if current is not None and current != baseline:
                     LOGGER.debug(
-                        "Fresh position fix for device %s after %ss", device_id, delay
+                        "Fresh position fix for device %s after %ss",
+                        mask_identifier(device_id),
+                        delay,
                     )
                     return
         except asyncio.CancelledError:
@@ -825,7 +829,7 @@ class ZTEKidsDataUpdateCoordinator(DataUpdateCoordinator[CoordinatorData]):
                         )
                     LOGGER.debug(
                         "Skipping poll for device %s: enabled=%s interval=%ss",
-                        device.device_id,
+                        mask_identifier(device.device_id),
                         self.device_polling_enabled(device.device_id),
                         self.device_polling_interval(device.device_id),
                     )
@@ -848,7 +852,11 @@ class ZTEKidsDataUpdateCoordinator(DataUpdateCoordinator[CoordinatorData]):
                     self._device_polled_at[device.device_id] = now
                     polled_ids.append(device.device_id)
                 except Exception as exc:  # pragma: no cover - network boundary
-                    LOGGER.debug("Failed to refresh device %s: %s", device.device_id, exc)
+                    LOGGER.debug(
+                        "Failed to refresh device %s: %s",
+                        mask_identifier(device.device_id),
+                        exc,
+                    )
                     if existing_snapshot is not None:
                         snapshots[device.device_id] = replace(
                             existing_snapshot,

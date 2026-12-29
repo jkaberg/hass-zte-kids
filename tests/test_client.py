@@ -1,16 +1,23 @@
 from __future__ import annotations
 
 import json
+import logging
+import traceback
 from unittest.mock import AsyncMock, MagicMock
 from urllib.parse import parse_qs
 
 import httpx
 import pytest
 
+from custom_components.zte_kids.sdk import TransportError, ZTEKidsClient
 from custom_components.zte_kids.sdk.client import DeviceAPI
 from custom_components.zte_kids.sdk.config import ENVIRONMENTS, Environment, PlatformMetadata
 from custom_components.zte_kids.sdk.http import SignedAsyncTransport
 from custom_components.zte_kids.sdk.models import Session
+
+
+def _refuse(request: httpx.Request) -> httpx.Response:
+    raise httpx.ConnectError(f"cannot reach {request.url}", request=request)
 
 
 @pytest.mark.asyncio
@@ -274,3 +281,33 @@ def test_debug_logs_do_not_leak_a_child_s_data() -> None:
     assert redacted["shutdownVo"]["status"] == 1
     assert redacted["lastLocation"]["radius"] == 30
     assert redacted["battery"]["percent"] == 91
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("handler", "expected"),
+    [
+        (lambda request: httpx.Response(502), "502"),
+        (lambda request: httpx.Response(200, text="<html>"), "JSON"),
+        (_refuse, "ConnectError"),
+    ],
+)
+async def test_transport_errors_and_logs_do_not_carry_the_token(
+    caplog, handler, expected
+) -> None:
+    caplog.set_level(logging.DEBUG, logger="custom_components")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http_client:
+        client = ZTEKidsClient(http_client=http_client, close_http_client=False)
+        with pytest.raises(TransportError) as err:
+            await client.devices.list_related_devices(
+                Session(access_token="secret-token", openid="openid-123456")
+            )
+
+    assert expected in str(err.value)
+    formatted = "".join(traceback.format_exception(err.value))
+    # httpx logs the URL itself at info, Home Assistant holds it at warning
+    ours = [r.getMessage() for r in caplog.records if r.name.startswith("custom_components")]
+    assert ours
+    for text in (formatted, "".join(ours)):
+        assert "secret-token" not in text
+        assert "openid-123456" not in text
