@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
+from homeassistant.helpers.update_coordinator import UpdateFailed
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
@@ -16,7 +17,7 @@ from custom_components.zte_kids.coordinator import (
     ZTEKidsDataUpdateCoordinator,
 )
 from custom_components.zte_kids.sdk import commands
-from custom_components.zte_kids.sdk.exceptions import APIError, SessionExpiredError
+from custom_components.zte_kids.sdk.exceptions import APIError, SessionExpiredError, TransportError
 from custom_components.zte_kids.sdk.models import (
     AccountProfile,
     ChatSession,
@@ -114,6 +115,19 @@ async def test_relogin_failure_surfaces_as_reauth(hass) -> None:
     coordinator = _coordinator(hass, client)
 
     with pytest.raises(ConfigEntryAuthFailed):
+        await coordinator.async_send_command("imei-1", commands.FIND_WATCH)
+
+
+@pytest.mark.asyncio
+async def test_an_outage_during_relogin_is_not_an_auth_failure(hass) -> None:
+    client = MagicMock()
+    client.auth.login = AsyncMock(side_effect=TransportError("HTTP status 502"))
+    client.configuration.send_command = AsyncMock(
+        side_effect=SessionExpiredError(code=1002, message="expired")
+    )
+    coordinator = _coordinator(hass, client)
+
+    with pytest.raises(UpdateFailed):
         await coordinator.async_send_command("imei-1", commands.FIND_WATCH)
 
 

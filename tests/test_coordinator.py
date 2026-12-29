@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.helpers.update_coordinator import UpdateFailed
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
@@ -16,7 +17,12 @@ from custom_components.zte_kids.const import (
 )
 from custom_components.zte_kids.coordinator import CoordinatorData, ZTEKidsDataUpdateCoordinator
 from custom_components.zte_kids.number import ZTEKidsPollingIntervalNumber
-from custom_components.zte_kids.sdk import SessionExpiredError
+from custom_components.zte_kids.sdk import (
+    APIError,
+    CaptchaRequiredError,
+    SessionExpiredError,
+    TransportError,
+)
 from custom_components.zte_kids.sdk.models import (
     AccountProfile,
     Credentials,
@@ -38,25 +44,89 @@ def _mock_entry() -> MockConfigEntry:
     )
 
 
-@pytest.mark.asyncio
-async def test_session_expiry_raises_config_entry_auth_failed(hass) -> None:
-    client = MagicMock()
-    client.auth.login = AsyncMock(return_value=Session(access_token="token", openid="openid"))
-    client.auth.query_profile = AsyncMock(
-        side_effect=SessionExpiredError(code=1002, message="Session expired")
-    )
-
-    coordinator = ZTEKidsDataUpdateCoordinator(
+def _login_coordinator(hass, client) -> ZTEKidsDataUpdateCoordinator:
+    client.auth.query_profile = AsyncMock(return_value=AccountProfile(openid="openid"))
+    return ZTEKidsDataUpdateCoordinator(
         hass,
         client=client,
         credentials=Credentials(username="user@example.com", password="secret"),
         config_entry=_mock_entry(),
     )
 
-    with pytest.raises(ConfigEntryAuthFailed):
+
+EXPIRED = SessionExpiredError(code=1002, message="Session expired")
+
+
+@pytest.mark.asyncio
+async def test_an_expired_session_is_renewed_with_the_stored_password(hass) -> None:
+    renewed = Session(access_token="token-2", openid="openid")
+    client = MagicMock()
+    client.auth.login = AsyncMock(
+        side_effect=[Session(access_token="token", openid="openid"), renewed]
+    )
+    client.devices.list_related_devices = AsyncMock(side_effect=[EXPIRED, []])
+    coordinator = _login_coordinator(hass, client)
+
+    data = await coordinator._async_update_data()
+
+    assert data.session is renewed
+    assert client.auth.login.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_expiry_while_reading_one_watch_also_renews(hass) -> None:
+    client = MagicMock()
+    client.auth.login = AsyncMock(return_value=Session(access_token="token", openid="openid"))
+    client.devices.list_related_devices = AsyncMock(
+        return_value=[Device.from_payload({"imei": "imei-1"})]
+    )
+    client.configuration.get_system_config = AsyncMock(side_effect=[EXPIRED, {"locMode": 2}])
+    coordinator = _login_coordinator(hass, client)
+
+    data = await coordinator._async_update_data()
+
+    assert client.auth.login.await_count == 2
+    assert data.devices["imei-1"].config == {"locMode": 2}
+
+
+@pytest.mark.asyncio
+async def test_a_session_that_keeps_expiring_is_not_a_password_problem(hass) -> None:
+    client = MagicMock()
+    client.auth.login = AsyncMock(return_value=Session(access_token="token", openid="openid"))
+    client.devices.list_related_devices = AsyncMock(side_effect=EXPIRED)
+    coordinator = _login_coordinator(hass, client)
+    coordinator._force_refresh = True
+
+    with pytest.raises(UpdateFailed):
         await coordinator._async_update_data()
 
+    assert client.auth.login.await_count == 2
     assert coordinator._session is None
+    assert coordinator._force_refresh is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("had_session", [False, True])
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (APIError(code=2001, message="wrong password"), ConfigEntryAuthFailed),
+        (CaptchaRequiredError(), ConfigEntryAuthFailed),
+        (TransportError("HTTP status 502"), UpdateFailed),
+    ],
+)
+async def test_only_a_refused_login_asks_for_a_new_password(
+    hass, had_session, error, expected
+) -> None:
+    client = MagicMock()
+    client.auth.login = AsyncMock(side_effect=error)
+    client.devices.list_related_devices = AsyncMock(side_effect=EXPIRED)
+    coordinator = _login_coordinator(hass, client)
+    if had_session:
+        coordinator._session = Session(access_token="token", openid="openid")
+
+    with pytest.raises(expected):
+        await coordinator._async_update_data()
 
 
 @pytest.mark.asyncio
