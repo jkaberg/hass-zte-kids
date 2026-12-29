@@ -143,11 +143,10 @@ def _as_datetime(snapshot) -> datetime | None:
 
 
 class ZTEKidsSosNumbersSensor(ZTEKidsCoordinatorEntity, SensorEntity):
-    """The SOS numbers currently stored on the watch.
+    """How many SOS numbers are stored on the watch.
 
-    These are written by `zte_kids.set_sos_numbers`, which replaces all three
-    at once. Without somewhere to read them first, setting one means guessing
-    at the other two — so this exists to be looked at before writing.
+    Only the count: attributes are readable by every user and end up in the
+    state history.
     """
 
     _attr_translation_key = "sos_numbers"
@@ -162,20 +161,11 @@ class ZTEKidsSosNumbersSensor(ZTEKidsCoordinatorEntity, SensorEntity):
     def native_value(self) -> int:
         return sum(1 for number in self.device_config.sos.numbers if number)
 
-    @property
-    def extra_state_attributes(self) -> dict[str, str | None]:
-        numbers = self.device_config.sos.numbers
-        return {
-            "number_1": numbers[0] or None,
-            "number_2": numbers[1] or None,
-            "number_3": numbers[2] or None,
-        }
-
 
 class ZTEKidsPermissionsSensor(ZTEKidsCoordinatorEntity, SensorEntity):
     """Which of the watch's internal features are switched on.
 
-    The companion read for `zte_kids.set_permissions`, for the same reason.
+    The companion read for `zte_kids.set_permissions`.
     """
 
     _attr_translation_key = "permissions"

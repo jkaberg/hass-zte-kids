@@ -392,15 +392,13 @@ async def test_setting_the_step_goal_calls_the_sport_api(hass) -> None:
 
 
 @pytest.mark.asyncio
-async def test_sos_and_permissions_can_be_read_before_they_are_written(hass) -> None:
-    """Both are written as a whole object, so they need somewhere to be read."""
+async def test_sos_sensor_only_counts_and_permissions_are_readable(hass) -> None:
     entry = await _setup(hass, _client())
 
     sos = hass.states.get("sensor.watch_1_sos_numbers_set")
     assert sos.state == "2"
-    assert sos.attributes["number_1"] == "111"
-    assert sos.attributes["number_2"] == "222"
-    assert sos.attributes["number_3"] is None
+    assert not [key for key in sos.attributes if key.startswith("number")]
+    assert "111" not in str(sos.attributes)
 
     permissions = hass.states.get("sensor.watch_1_permissions_enabled")
     assert permissions.state == "4"
