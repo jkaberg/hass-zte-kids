@@ -1,7 +1,7 @@
 # ZTE Kids Integration for Home Assistant
 
 [![GitHub Release](https://img.shields.io/github/v/release/jkaberg/hass-zte-kids)](https://github.com/jkaberg/hass-zte-kids/releases/latest)
-[![Marketplace Custom](https://img.shields.io/badge/Marketplace-Custom-41BDF5.svg)](https://www.home-assistant.io/integrations/marketplace/#custom-repositories)
+[![Home Assistant Marketplace](https://img.shields.io/badge/Home%20Assistant-Marketplace-18BCF2.svg)](https://www.home-assistant.io/integrations/marketplace/)
 [![Validate](https://github.com/jkaberg/hass-zte-kids/actions/workflows/validate.yml/badge.svg)](https://github.com/jkaberg/hass-zte-kids/actions/workflows/validate.yml)
 [![Quality](https://github.com/jkaberg/hass-zte-kids/actions/workflows/quality.yml/badge.svg)](https://github.com/jkaberg/hass-zte-kids/actions/workflows/quality.yml)
 [![License](https://img.shields.io/github/license/jkaberg/hass-zte-kids)](LICENSE)
@@ -13,35 +13,14 @@ Home Assistant custom integration for ZTE Kids watches.
 
 ### Option 1: Marketplace (recommended)
 
-The [Marketplace](https://www.home-assistant.io/integrations/marketplace/) is built into Home Assistant 2026.11 and newer. It was previously known as HACS.
+[![Open your Home Assistant instance and open ZTE Kids in the Marketplace.](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=jkaberg&repository=hass-zte-kids&category=integration)
 
-[![Open your Home Assistant instance and open this repository in the Marketplace.](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=jkaberg&repository=hass-zte-kids&category=integration)
-
-1. Click the button above and confirm adding the repository. The Marketplace asks you to connect a GitHub account if you haven't already.
+1. Select the button above. Or go to **Settings** > **Marketplace** and search for **ZTE Kids**.
 2. Select **Install**, check the version and select **Install** again.
-3. The setup page for `ZTE Kids` opens when the installation is done. If it doesn't, restart Home Assistant if it asks for it, then go to **Settings > Devices & services > Add integration** and search for `ZTE Kids`.
+3. Restart Home Assistant if it asks you to.
+4. Go to **Settings > Devices & services > Add integration** and search for `ZTE Kids`, if the setup page didn't open by itself.
 
-If the button doesn't work, add the repository by hand and continue from step 2:
-
-1. Go to **Settings > Marketplace** and select **Add from link** in the upper-right corner.
-2. Enter `https://github.com/jkaberg/hass-zte-kids` and select **Add**.
-3. Open `ZTE Kids` from the list.
-
-> [!NOTE]
-> The integration is [waiting for review](https://github.com/hacs/default/pull/16575) to be included in the Marketplace catalog. Until then it doesn't show up in the search before the repository is added as above.
-
-<details>
-<summary>Home Assistant 2026.10 or older (HACS)</summary>
-
-Requires [HACS](https://hacs.xyz/docs/use/) to be installed.
-
-1. Open HACS, then the three-dot menu in the top right > **Custom repositories**.
-2. Add `https://github.com/jkaberg/hass-zte-kids` with the type **Integration**.
-3. Search for `ZTE Kids` in HACS, open it and select **Download**.
-4. Restart Home Assistant.
-5. Go to **Settings > Devices & services > Add integration** and search for `ZTE Kids`.
-
-</details>
+The [Marketplace](https://www.home-assistant.io/integrations/marketplace/) is built into Home Assistant 2026.11 and newer. On an older version, update Home Assistant first or install manually.
 
 ### Option 2: Manual
 
