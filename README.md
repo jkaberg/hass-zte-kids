@@ -74,6 +74,8 @@ entities, depending on what the watch reports it can do.
 | `sensor` Distance today / Calories today | From the watch's daily activity totals. |
 | `sensor` Unread messages | Unread count for this watch. |
 | `sensor` Location updated | When the watch last reported a fix. Use this to tell a fresh position from a stale one. |
+| `sensor` SOS numbers set | How many SOS numbers are stored on the watch. The numbers themselves are not exposed. |
+| `sensor` Permissions enabled | How many of the watch's feature permissions are on, with each one as an attribute. |
 | `binary_sensor` per safe zone | Whether the watch is inside a configured safe zone. |
 | `update` Firmware | Installed and available firmware; installing tells the watch to start upgrading. |
 
@@ -132,9 +134,9 @@ rate limited, so a script can set several in a row.
 | `number` Step goal | Daily step target. |
 | `number` Polling interval, `switch` Polling enabled | How often this watch is polled, 5 to 60 minutes. See [How data stays fresh](#how-data-stays-fresh). |
 
-Five permission switches (location, battery, SMS, activity, app management) are
-also created as diagnostic entities, disabled by default. They gate whole
-subsystems on the watch and most people should never touch them.
+The watch's feature permissions (location, battery, SMS, activity and apps) have
+no switches. They gate whole subsystems on the watch and most people should
+never touch them, so they are changed with `zte_kids.set_permissions` instead.
 
 ### Services
 
@@ -158,6 +160,10 @@ data:
   number_1: "+4712345678"
   number_2: "+4787654321"
 ```
+
+A field you leave out keeps its value: the integration reads it from the watch
+right before writing. If it can't be read the action fails and nothing is
+written.
 
 ## Debug logging
 
