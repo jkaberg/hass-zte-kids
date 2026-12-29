@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import asdict
 from typing import Any
 
@@ -9,32 +10,48 @@ from homeassistant.components.diagnostics import async_redact_data
 from homeassistant.core import HomeAssistant
 
 from . import ZTEKidsConfigEntry
+from .const import CONF_DEVICE_POLLING
 
-# Coordinates are redacted along with credentials: a diagnostics file is
-# usually attached to a public issue, and this one tracks a child.
+# Names, places and contacts are redacted along with credentials: a diagnostics
+# file is usually attached to a public issue, and this one tracks a child.
 TO_REDACT = {
     "accesstoken",
     "access_token",
+    "addrDetail",
+    "addrName",
     "address",
     "address_poi",
     "avator",
     "bindNo",
     "bindUrl",
+    "birthday",
+    "coordinate",
+    "deviceDefaultName",
+    "deviceId",
+    "device_name",
+    "email",
     "esimid",
+    "groupid",
+    "id",
     "imei",
     "lat",
     "latitude",
     "lon",
     "longitude",
+    "name",
+    "nickname",
     "openid",
     "password",
     "phone",
     "real_name",
     "shutdownPwd",
+    "singleGroupId",
+    "single_groupid",
     "sos1",
     "sos2",
     "sos3",
     "token",
+    "userName",
     "username",
 }
 
@@ -62,8 +79,18 @@ async def async_get_config_entry_diagnostics(
             "config": async_redact_data(snapshot.config, TO_REDACT),
         }
 
+    options = dict(entry.options)
+    if isinstance(polling := options.get(CONF_DEVICE_POLLING), Mapping):
+        # keyed by IMEI, and redaction only looks at values
+        order = [*data.devices, *(key for key in polling if key not in data.devices)]
+        options[CONF_DEVICE_POLLING] = {
+            f"device_{index}": polling[device_id]
+            for index, device_id in enumerate(order)
+            if device_id in polling
+        }
+
     return {
-        "entry_options": async_redact_data(dict(entry.options), TO_REDACT),
+        "entry_options": async_redact_data(options, TO_REDACT),
         "update_interval": (
             coordinator.update_interval.total_seconds()
             if coordinator.update_interval is not None
