@@ -7,6 +7,7 @@ from homeassistant.config_entries import SOURCE_REAUTH, SOURCE_RECONFIGURE, SOUR
 from homeassistant.data_entry_flow import FlowResultType
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
+import voluptuous as vol
 
 from custom_components.zte_kids.const import (
     CONF_DEVICE_POLLING,
@@ -406,3 +407,22 @@ async def test_coordinator_update_interval_uses_device_polling_inputs(hass) -> N
     )
     coordinator._update_polling_interval()
     assert coordinator.update_interval is None
+
+
+@pytest.mark.parametrize("source", [SOURCE_USER, SOURCE_RECONFIGURE, SOURCE_REAUTH])
+async def test_password_fields_are_masked_and_never_prefilled(hass, source) -> None:
+    entry = MockConfigEntry(
+        domain=DOMAIN, title=TEST_USERNAME, unique_id=TEST_USERNAME, data=_entry_data()
+    )
+    entry.add_to_hass(hass)
+    context = {"source": source}
+    if source != SOURCE_USER:
+        context["entry_id"] = entry.entry_id
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context=context, data=entry.data if source == SOURCE_REAUTH else None
+    )
+
+    schema = result["data_schema"].schema
+    key = next(key for key in schema if key.schema == "password")
+    assert isinstance(key.default, vol.Undefined)
+    assert schema[key].config["type"] == "password"
