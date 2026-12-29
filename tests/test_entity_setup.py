@@ -450,3 +450,22 @@ async def test_toggling_polling_does_not_take_the_entities_away(hass) -> None:
 
     await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()
+
+
+@pytest.mark.asyncio
+async def test_a_leftover_event_stream_option_is_dropped(hass) -> None:
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="user@example.com",
+        data={CONF_USERNAME: "user@example.com", CONF_PASSWORD: "secret"},
+        options={"enable_push": True, "device_polling": {}},
+    )
+    entry.add_to_hass(hass)
+    with patch("custom_components.zte_kids.ZTEKidsClient", return_value=_client()):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    assert dict(entry.options) == {"device_polling": {}}
+
+    await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()

@@ -52,17 +52,6 @@ body:
     validations:
       required: true
 
-  - type: dropdown
-    id: push
-    attributes:
-      label: Real-time updates
-      description: The "Real-time updates" option on the integration.
-      options:
-        - Enabled
-        - Disabled
-    validations:
-      required: true
-
   - type: textarea
     id: relevant-log-output
     attributes:
