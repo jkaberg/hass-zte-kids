@@ -314,7 +314,7 @@ class ZTEKidsDataUpdateCoordinator(DataUpdateCoordinator[CoordinatorData]):
         except Exception as exc:
             raise self._command_error(device, exc) from exc
 
-        if self._latest_data is not None:
+        if payload and self._latest_data is not None:
             snapshot = self._latest_data.devices.get(device_id)
             if snapshot is not None:
                 self._latest_data.devices[device_id] = replace(snapshot, config=dict(payload))
@@ -369,6 +369,16 @@ class ZTEKidsDataUpdateCoordinator(DataUpdateCoordinator[CoordinatorData]):
             self._force_refresh = True
             await self.async_request_refresh()
 
+    def _require_known(self, device_id: str, *values: object) -> None:
+        """Refuse a write that would have to guess a value it must resend."""
+        if any(value is None for value in values):
+            device = self._require_device(device_id)
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="setting_unknown",
+                translation_placeholders={"device": device.name or device.device_id},
+            )
+
     async def async_set_scheduled_power_off(
         self,
         device_id: str,
@@ -381,15 +391,16 @@ class ZTEKidsDataUpdateCoordinator(DataUpdateCoordinator[CoordinatorData]):
 
         The wire command carries the switch and both ends of the window
         together, so changing one field means resending the other two as they
-        currently stand.
+        currently stand on the watch.
         """
-        config = self.device_config(device_id)
-        resolved_enabled = (
-            config.scheduled_power_off if enabled is None else enabled
-        ) or False
-        resolved_start = start_time or config.scheduled_power_off_start
-        resolved_end = end_time or config.scheduled_power_off_end
-        if not resolved_start or not resolved_end:
+        if enabled is None or not start_time or not end_time:
+            config = await self.async_fetch_device_config(device_id)
+            if enabled is None:
+                enabled = config.scheduled_power_off
+            start_time = start_time or config.scheduled_power_off_start
+            end_time = end_time or config.scheduled_power_off_end
+        self._require_known(device_id, enabled)
+        if not start_time or not end_time:
             raise HomeAssistantError(
                 translation_domain=DOMAIN,
                 translation_key="schedule_incomplete",
@@ -397,9 +408,9 @@ class ZTEKidsDataUpdateCoordinator(DataUpdateCoordinator[CoordinatorData]):
         await self.async_send_command(
             device_id,
             commands.scheduled_power_off(
-                enabled=resolved_enabled,
-                start_time=resolved_start,
-                end_time=resolved_end,
+                enabled=enabled,
+                start_time=start_time,
+                end_time=end_time,
             ),
             refresh=True,
             cooldown=False,
@@ -413,18 +424,16 @@ class ZTEKidsDataUpdateCoordinator(DataUpdateCoordinator[CoordinatorData]):
         password: str | None = None,
     ) -> None:
         """Update shutdown protection. Status and password travel together."""
-        config = self.device_config(device_id)
-        resolved_enabled = (
-            config.shutdown_protection.enabled if enabled is None else enabled
-        ) or False
-        resolved_password = (
-            password if password is not None else config.shutdown_protection.password
-        )
+        if enabled is None or password is None:
+            current = (await self.async_fetch_device_config(device_id)).shutdown_protection
+            enabled = current.enabled if enabled is None else enabled
+            password = current.password if password is None else password
+        self._require_known(device_id, enabled, password)
         await self.async_send_command(
             device_id,
             commands.shutdown_protection(
-                enabled=resolved_enabled,
-                password=resolved_password,
+                enabled=enabled,
+                password=password,
             ),
             refresh=True,
             cooldown=False,
@@ -493,14 +502,15 @@ class ZTEKidsDataUpdateCoordinator(DataUpdateCoordinator[CoordinatorData]):
         time: str | None = None,
     ) -> None:
         """Update the task reminder. Status and time travel together."""
-        current = self.device_config(device_id).task_reminder
-        resolved_enabled = (current.enabled if enabled is None else enabled) or False
-        resolved_time = time or current.time
+        if enabled is None or time is None:
+            current = (await self.async_fetch_device_config(device_id)).task_reminder
+            enabled = current.enabled if enabled is None else enabled
+            time = current.time if time is None else time
+        self._require_known(device_id, enabled, time)
         payload: dict[str, Any] = {
-            "reminderStatus": commands.bool_to_switch(resolved_enabled)
+            "reminderStatus": commands.bool_to_switch(enabled),
+            "reminderTime": time,
         }
-        if resolved_time:
-            payload["reminderTime"] = resolved_time
         await self.async_send_command(
             device_id,
             commands.nested(commands.CommandType.TASK_REMINDER, "taskReminderVO", payload),
@@ -511,12 +521,27 @@ class ZTEKidsDataUpdateCoordinator(DataUpdateCoordinator[CoordinatorData]):
     async def async_set_sos_numbers(
         self,
         device_id: str,
-        numbers: tuple[str | None, str | None, str | None],
+        numbers: Mapping[int, str],
     ) -> None:
-        """Set the whole SOS set in one write, as the wire format requires."""
+        """Set SOS numbers by position, 0 to 2. Omitted ones keep their value.
+
+        The wire format takes the whole set in one write, so an omitted number
+        has to be read first or it would be wiped.
+        """
+        resolved: dict[int, str | None] = dict(numbers)
+        if len(resolved) < 3:
+            sos = (await self.async_fetch_device_config(device_id)).raw.get("sos")
+            for index in range(3):
+                if index in resolved:
+                    continue
+                key = f"sos{index + 1}"
+                if not isinstance(sos, Mapping) or key not in sos:
+                    self._require_known(device_id, None)
+                # present but null is an empty slot
+                resolved[index] = sos[key]
         await self.async_send_command(
             device_id,
-            commands.sos_numbers(numbers),
+            commands.sos_numbers((resolved[0], resolved[1], resolved[2])),
             refresh=True,
             cooldown=False,
         )

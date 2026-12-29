@@ -117,12 +117,13 @@ def async_register_services(hass: HomeAssistant) -> None:
 
 async def _async_set_sos_numbers(call: ServiceCall) -> None:
     for coordinator, watch_id in _targets(call):
-        current = list(coordinator.device_config(watch_id).sos.numbers)
-        for index, key in enumerate(("number_1", "number_2", "number_3")):
-            if key in call.data:
-                current[index] = call.data[key] or None
         await coordinator.async_set_sos_numbers(
-            watch_id, (current[0], current[1], current[2])
+            watch_id,
+            {
+                index: call.data[key]
+                for index, key in enumerate(("number_1", "number_2", "number_3"))
+                if key in call.data
+            },
         )
 
 
