@@ -6,12 +6,21 @@ from homeassistant import config_entries
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.data_entry_flow import FlowResult
 from homeassistant.helpers.httpx_client import get_async_client
+from homeassistant.helpers.selector import (
+    TextSelector,
+    TextSelectorConfig,
+    TextSelectorType,
+)
 import voluptuous as vol
 
 from .const import DOMAIN
 from .sdk import Environment, ZTEKidsClient
 from .sdk.exceptions import CaptchaRequiredError, ZTEKidsError
 from .sdk.models import Credentials
+
+_PASSWORD = TextSelector(
+    TextSelectorConfig(type=TextSelectorType.PASSWORD, autocomplete="current-password")
+)
 
 
 class ZTEKidsConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
@@ -53,7 +62,7 @@ class ZTEKidsConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
         return self.async_show_form(
             step_id="reauth_confirm",
-            data_schema=vol.Schema({vol.Required(CONF_PASSWORD): str}),
+            data_schema=vol.Schema({vol.Required(CONF_PASSWORD): _PASSWORD}),
             errors=errors,
         )
 
@@ -109,7 +118,7 @@ class ZTEKidsConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         return vol.Schema(
             {
                 vol.Required(CONF_USERNAME, default=defaults.get(CONF_USERNAME, "")): str,
-                vol.Required(CONF_PASSWORD, default=defaults.get(CONF_PASSWORD, "")): str,
+                vol.Required(CONF_PASSWORD): _PASSWORD,
             }
         )
 
